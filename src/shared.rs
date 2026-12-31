@@ -35,6 +35,8 @@ pub struct Shared {
     data: RwLock<Data>,
     cover_cache: Mutex<HashMap<String, Option<Arc<CoverBytes>>>>,
     album_lock: Mutex<()>,
+    /// Ключ доступа (PSK «Кузнечика») публичного листенера; меняется из окна сервера без перезапуска.
+    psk: RwLock<crate::inner::Psk>,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -64,6 +66,8 @@ impl Shared {
         // Однократно переносим старые HTML-альбомы из папки «альбомы» в config.toml.
         albums::migrate_legacy_albums(app_dir, &config_path);
         let music_dir = PathBuf::new();
+        let cfg = config::Config::load_or_init(&config_path);
+        let psk = crate::inner::parse_psk(&config::effective_access_key(&cfg)).expect("ключ доступа корректен");
         Shared {
             paths: Paths {
                 app_dir: app_dir.to_path_buf(),
@@ -81,7 +85,18 @@ impl Shared {
             }),
             cover_cache: Mutex::new(HashMap::new()),
             album_lock: Mutex::new(()),
+            psk: RwLock::new(psk),
         }
+    }
+
+    /// Текущий ключ доступа (PSK) публичного TLS-листенера.
+    pub fn psk(&self) -> crate::inner::Psk {
+        *self.psk.read().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Заменить ключ доступа без перезапуска сервера (новые подключения используют его сразу).
+    pub fn set_psk(&self, psk: crate::inner::Psk) {
+        *self.psk.write().unwrap_or_else(|e| e.into_inner()) = psk;
     }
 
     /// Если папка сменилась — сразу очищаем старую библиотеку, чтобы сервер

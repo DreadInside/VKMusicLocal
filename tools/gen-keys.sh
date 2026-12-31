@@ -6,9 +6,9 @@
 #   src/embedded/server.crt/key  — сертификат сервера (вшивается в exe)
 #   src/embedded/client.crt/key  — клиентский сертификат для mTLS (вшивается в exe и в APK)
 #   client/app/src/main/assets/certs/{ca.crt,client.crt,client.key} — то же для Android-клиента
-#   src/embedded/inner.key       — 256-битный PSK внутреннего слоя «Кузнечик-EAX» (64 hex-символа)
+#   src/embedded/inner.key       — текстовый ключ доступа (60 символов; в репозиторий не входит)
 #
-# Скрипт сам подставляет hex-ключ в src/config.rs (DEFAULT_INNER_KEY_HEX) и в
+# Скрипт сам подставляет ключ в src/config.rs (DEFAULT_INNER_KEY_HEX) и в
 # client/.../Prefs.java (DEFAULT_PSK_HEX).
 #
 # Требования: bash и openssl (подойдёт Git for Windows: "C:\Program Files\Git\bin\bash.exe").
@@ -96,11 +96,16 @@ openssl req -new -key "$TMP/client.key" -out "$TMP/client.csr" -config "$TMP/cli
 openssl x509 -req -in "$TMP/client.csr" -CA "$TMP/ca.crt" -CAkey "$TMP/ca.key" -CAcreateserial \
   -out "$TMP/client.crt" -days "$DAYS" -sha384 -extfile "$TMP/client.cnf" -extensions v3_leaf 2>/dev/null
 
-echo "4/4 Ключ внутреннего слоя (Кузнечик-EAX, 256 бит)..."
+echo "4/4 Ключ доступа (текст, 60 символов: A-Z a-z 0-9)..."
+# Ключ — обычный текст; из него SHA-256 даёт 256-битный PSK «Кузнечика-EAX».
 if command -v openssl >/dev/null 2>&1; then
-  INNER_KEY="$(openssl rand -hex 32)"
+  INNER_KEY="$(openssl rand -base64 48 | tr -dc 'A-Za-z0-9' | head -c 60)"
 else
-  INNER_KEY="$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+  INNER_KEY="$(head -c 64 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 60)"
+fi
+if [ "${#INNER_KEY}" -ne 60 ]; then
+  echo "ОШИБКА: не удалось сгенерировать ключ из 60 символов" >&2
+  exit 1
 fi
 
 cp "$TMP/ca.crt"     "$EMB/ca.crt"
@@ -123,15 +128,15 @@ for k in "$EMB/server.key" "$EMB/client.key" "$AND/client.key"; do
 done
 
 if [ -f "$ROOT/src/config.rs" ]; then
-  sed -i -E "s/pub const DEFAULT_INNER_KEY_HEX: &str = \"[0-9a-fA-F]{64}\";/pub const DEFAULT_INNER_KEY_HEX: \&str = \"$INNER_KEY\";/" "$ROOT/src/config.rs"
+  sed -i -E "s/pub const DEFAULT_INNER_KEY_HEX: &str = \"[^\"]*\";/pub const DEFAULT_INNER_KEY_HEX: \&str = \"$INNER_KEY\";/" "$ROOT/src/config.rs"
 fi
 PREF_JAVA="$ROOT/client/app/src/main/java/com/vk/localmusic/Prefs.java"
 if [ -f "$PREF_JAVA" ]; then
-  sed -i -E "s/(DEFAULT_PSK_HEX = \")[0-9a-fA-F]{64}(\")/\1$INNER_KEY\2/" "$PREF_JAVA"
+  sed -i -E "s/(DEFAULT_PSK_HEX = \")[^\"]*(\")/\1$INNER_KEY\2/" "$PREF_JAVA"
 fi
 
 echo
-echo "Готово. Новый ключ внутреннего слоя (DEFAULT_INNER_KEY_HEX):"
+echo "Готово. Новый ключ доступа (DEFAULT_INNER_KEY_HEX):"
 echo "  $INNER_KEY"
 echo "Проверьте отпечаток нового CA:"
 openssl x509 -in "$EMB/ca.crt" -noout -fingerprint -sha256

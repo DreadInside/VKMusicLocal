@@ -19,7 +19,7 @@ import java.util.regex.Pattern;
 /** Настройки клиента и приватные файлы (ключ Кузнечика, сертификаты mTLS). */
 public final class Prefs {
     /** Встроенный ключ внутреннего слоя (hex, 32 байта). Меняется через настройки. */
-    public static final String DEFAULT_PSK_HEX = "7099daf2277967d75136532b594b29ed5e95238d0cb9cf2a39fd210587e6b1bf";
+    public static final String DEFAULT_PSK_HEX = "5bu8mnYpStx2m5Sx63PQSKIqFKIDYIRfRc4AvW21M8YNFoAuNV0oMQsspJWP";
 
     public static final String CA_FILE = "ca.crt";
     public static final String CLIENT_CERT_FILE = "client.crt";
@@ -61,7 +61,7 @@ public final class Prefs {
             } catch (Exception ignored) { }
         }
         try {
-            return Crypto.hexToBytes(DEFAULT_PSK_HEX);
+            return Crypto.parseKey(DEFAULT_PSK_HEX);
         } catch (Exception e) {
             throw new IllegalStateException(e);
         }
@@ -71,11 +71,41 @@ public final class Prefs {
 
     public boolean hasCustomAccess() { return hasCustomKey() || hasCustomCerts(); }
 
-    /** Импорт ключа из текста; бросает исключение, если формат неверный. */
+    /** Импорт ключа из файла: сохраняется исходный текст (ключ — любой непустой текст). */
     public void importKey(byte[] text) throws Exception {
-        byte[] k = Crypto.parseKey(new String(text, StandardCharsets.UTF_8));
-        if (k == null) throw new IllegalArgumentException("В файле нет ключа: нужно 64 hex-символа или base64 на 32 байта");
-        write(privateFile(INNER_KEY_FILE), Crypto.toHex(k).getBytes(StandardCharsets.UTF_8));
+        String t = new String(text, StandardCharsets.UTF_8);
+        if (t.startsWith("\uFEFF")) t = t.substring(1);
+        setKeyText(t);
+    }
+
+    /** Сохранить текстовый ключ доступа (любой непустой текст; пробелы по краям отбрасываются). */
+    public void setKeyText(String text) {
+        String t = text == null ? "" : text.trim();
+        if (Crypto.parseKey(t) == null) throw new IllegalArgumentException("Ключ не может быть пустым");
+        try {
+            write(privateFile(INNER_KEY_FILE), t.getBytes(StandardCharsets.UTF_8));
+        } catch (Exception e) {
+            throw new IllegalStateException("Не удалось сохранить ключ: " + e.getMessage());
+        }
+    }
+
+    /** Сохранённый пользователем текстовый ключ или null, если используется встроенный. */
+    public String customKeyText() {
+        File f = privateFile(INNER_KEY_FILE);
+        if (!f.isFile()) return null;
+        try {
+            String t = readText(f).trim();
+            if (t.startsWith("\uFEFF")) t = t.substring(1).trim();
+            return Crypto.parseKey(t) == null ? null : t;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** Действующий ключ доступа текстом: сохранённый пользователем или встроенный. */
+    public String effectiveKeyText() {
+        String t = customKeyText();
+        return t != null ? t : DEFAULT_PSK_HEX;
     }
 
     public void resetKey() { privateFile(INNER_KEY_FILE).delete(); }
@@ -109,14 +139,18 @@ public final class Prefs {
                 if (clientKey == null) clientKey = block;
             }
         }
-        for (String line : text.split("\\r?\\n")) {
+        // Ключ — первая непустая строка вне PEM-блоков, не начинающаяся с «#» (любой текст).
+        String outsidePem = pem.replaceAll("");
+        for (String line : outsidePem.split("\\r?\\n")) {
             String t = line.trim();
-            if (t.isEmpty() || t.startsWith("#") || t.startsWith("-")) continue;
-            if (t.matches("(?i)[0-9a-f]{64}")) { innerKey = t.toLowerCase(Locale.ROOT); break; }
+            if (t.startsWith("\uFEFF")) t = t.substring(1).trim();
+            if (t.isEmpty() || t.startsWith("#")) continue;
+            innerKey = t;
+            break;
         }
         if (innerKey == null || certs.size() < 2 || clientKey == null) {
             StringBuilder miss = new StringBuilder();
-            if (innerKey == null) miss.append("ключ Кузнечика; ");
+            if (innerKey == null) miss.append("ключ доступа; ");
             if (certs.size() < 2) miss.append("CA и сертификат клиента; ");
             if (clientKey == null) miss.append("ключ клиента; ");
             throw new IllegalArgumentException("В файле не хватает: " + miss + "нужен единый файл доступа клиента");

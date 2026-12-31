@@ -58,6 +58,10 @@ pub struct Config {
     pub minimize_to_tray: bool,
     /// Запускать сервер сразу при старте приложения (без нажатия кнопки).
     pub autostart: bool,
+    /// Текстовый ключ доступа для Android-клиента (тот же, что вводится в настройках клиента).
+    /// Пусто — используется встроенный ключ по умолчанию (`DEFAULT_INNER_KEY_HEX`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub access_key: String,
     /// Альбомы пользователя (`[[albums]]` в этом же файле). Должно оставаться последним полем:
     /// TOML-сериализатор выводит массивы таблиц после обычных ключей.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -74,6 +78,7 @@ impl Default for Config {
             open_browser: true,
             minimize_to_tray: true,
             autostart: false,
+            access_key: String::new(),
             albums: Vec::new(),
         }
     }
@@ -194,8 +199,14 @@ pub fn cache_path(app_dir: &Path) -> PathBuf {
     data_dir().join("index.json")
 }
 
+/// Действующий текстовый ключ доступа: из `config.toml`, иначе встроенный.
+pub fn effective_access_key(cfg: &Config) -> String {
+    let k = cfg.access_key.trim();
+    if k.is_empty() { DEFAULT_INNER_KEY_HEX.to_string() } else { k.to_string() }
+}
+
 /// Ключ внутреннего шифрованного слоя (Кузнечик), встроенный по умолчанию.
-pub const DEFAULT_INNER_KEY_HEX: &str = "7099daf2277967d75136532b594b29ed5e95238d0cb9cf2a39fd210587e6b1bf";
+pub const DEFAULT_INNER_KEY_HEX: &str = "5bu8mnYpStx2m5Sx63PQSKIqFKIDYIRfRc4AvW21M8YNFoAuNV0oMQsspJWP";
 
 pub fn inner_key_path() -> PathBuf {
     data_dir().join("inner.key")

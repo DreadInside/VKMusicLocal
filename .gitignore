@@ -1,3 +1,6 @@
+# Ключ доступа (генерируется tools/gen-keys.sh; для каждой сборки свой)
+/src/embedded/inner.key
+
 # Сборка
 /target
 /VKMusicLocal.exe

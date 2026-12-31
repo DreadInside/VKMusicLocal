@@ -47,21 +47,34 @@ public final class Crypto {
         return sb.toString();
     }
 
-    /** Разбирает ключ: 64 hex-символа или base64, декодирующийся ровно в 32 байта. */
+    /**
+     * Разбирает ключ доступа:
+     * - 64 hex-символа → 32 байта напрямую (совместимость со старыми ключами);
+     * - base64 (обычный или URL-safe), декодирующийся ровно в 32 байта → напрямую;
+     * - любой другой непустой текст (ключ, придуманный пользователем, или сгенерированные
+     *   60 символов) → SHA-256 от UTF-8 (пробелы по краям отбрасываются).
+     * Точно так же ключ разбирает сервер (inner::parse_psk).
+     */
     public static byte[] parseKey(String text) {
         if (text == null) return null;
         String t = text.trim();
         if (t.startsWith("\uFEFF")) t = t.substring(1).trim();
+        if (t.isEmpty()) return null;
         if (t.matches("(?i)[0-9a-f]{64}")) return hexToBytes(t);
+        String compact = t.replaceAll("\\s+", "");
         try {
-            byte[] b = Base64.getDecoder().decode(t.replaceAll("\\s+", ""));
+            byte[] b = Base64.getDecoder().decode(compact);
             if (b.length == 32) return b;
         } catch (Exception ignored) { }
         try {
-            byte[] b = Base64.getUrlDecoder().decode(t.replaceAll("\\s+", ""));
+            byte[] b = Base64.getUrlDecoder().decode(compact);
             if (b.length == 32) return b;
         } catch (Exception ignored) { }
-        return null;
+        try {
+            return MessageDigest.getInstance("SHA-256").digest(t.getBytes(StandardCharsets.UTF_8));
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     // ---------- Примитивы ----------

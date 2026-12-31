@@ -232,9 +232,17 @@ pub async fn client_handshake<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut S,
     Ok(keys)
 }
 
-/// Разбор 32-байтного ключа из hex (64 символа) или base64.
+/// Разбор ключа внутреннего слоя из текста:
+/// - 64 hex-символа → 32 байта напрямую (совместимость со старыми ключами);
+/// - base64 (обычный или URL-safe), декодирующийся ровно в 32 байта → напрямую;
+/// - любой другой непустой текст (ключ, придуманный пользователем, или сгенерированные
+///   60 символов) → SHA-256 от UTF-8 (пробелы по краям отбрасываются).
+/// Точно так же ключ разбирает Android-клиент (`Crypto.parseKey`).
 pub fn parse_psk(text: &str) -> Result<Psk, String> {
-    let t = text.trim();
+    let t = text.trim_matches(|c: char| c.is_ascii_whitespace());
+    if t.is_empty() {
+        return Err("Ключ пуст".into());
+    }
     if t.len() == 64 && t.chars().all(|c| c.is_ascii_hexdigit()) {
         let mut out = [0u8; KEY_LEN];
         for i in 0..KEY_LEN {
@@ -243,15 +251,45 @@ pub fn parse_psk(text: &str) -> Result<Psk, String> {
         return Ok(out);
     }
     use base64::Engine;
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(t)
-        .map_err(|_| "Ключ должен быть 64 hex-символа или base64 на 32 байта".to_string())?;
-    if bytes.len() != KEY_LEN {
-        return Err("Ключ должен быть 64 hex-символа или base64 на 32 байта".into());
+    let compact: String = t.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+    for engine in [&base64::engine::general_purpose::STANDARD, &base64::engine::general_purpose::URL_SAFE] {
+        if let Ok(bytes) = engine.decode(&compact) {
+            if bytes.len() == KEY_LEN {
+                let mut out = [0u8; KEY_LEN];
+                out.copy_from_slice(&bytes);
+                return Ok(out);
+            }
+        }
     }
+    let d = ring::digest::digest(&ring::digest::SHA256, t.as_bytes());
     let mut out = [0u8; KEY_LEN];
-    out.copy_from_slice(&bytes);
+    out.copy_from_slice(d.as_ref());
     Ok(out)
+}
+
+/// Генерирует текстовый ключ доступа: 60 символов из однозначного алфавита
+/// (латинские буквы и цифры без 0/O/1/l/I — их легко перепутать при вводе вручную).
+pub fn generate_key_text() -> String {
+    use ring::rand::SecureRandom;
+    const ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
+    const LEN: usize = 60;
+    let n = ALPHABET.len();
+    let limit = 256 - (256 % n);
+    let rng = ring::rand::SystemRandom::new();
+    let mut out = String::with_capacity(LEN);
+    let mut buf = [0u8; 64];
+    while out.len() < LEN {
+        rng.fill(&mut buf).expect("rng");
+        for b in buf {
+            if (b as usize) < limit {
+                out.push(ALPHABET[(b as usize) % n] as char);
+                if out.len() == LEN {
+                    break;
+                }
+            }
+        }
+    }
+    out
 }
 
 pub fn psk_to_hex(psk: &Psk) -> String {
@@ -333,6 +371,17 @@ mod tests {
         assert_eq!(k[0], 0);
         assert_eq!(k[31], 0xff);
         assert_eq!(psk_to_hex(&k), hex);
-        assert!(parse_psk("short").is_err());
+        // Любой непустой текст — ключ: SHA-256 от UTF-8 (так же в Android Crypto.parseKey).
+        let t = parse_psk("  мой-ключ 123  ").unwrap();
+        assert_eq!(psk_to_hex(&t), psk_to_hex(&parse_psk("мой-ключ 123").unwrap()));
+        assert_ne!(psk_to_hex(&t), psk_to_hex(&parse_psk("мой-ключ 124").unwrap()));
+        let base64 = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
+        assert_eq!(psk_to_hex(&parse_psk(base64).unwrap()), "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f");
+        assert!(parse_psk("   ").is_err());
+        let g = generate_key_text();
+        assert_eq!(g.chars().count(), 60);
+        assert!(g.chars().all(|c| c.is_ascii_alphanumeric()));
+        assert_ne!(g, generate_key_text());
+        assert!(parse_psk(&g).is_ok());
     }
 }

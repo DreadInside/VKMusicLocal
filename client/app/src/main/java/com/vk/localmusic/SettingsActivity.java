@@ -33,6 +33,7 @@ public class SettingsActivity extends Activity {
     private EditText hostEdit;
     private EditText portEdit;
     private EditText localPortEdit;
+    private EditText keyEdit;
     private TextView browserUrlView;
     private TextView status;
     private TextView keyStatus;
@@ -157,6 +158,26 @@ public class SettingsActivity extends Activity {
         keyStatus = smallNote("");
         accessCard.addView(keyStatus, lp());
         accessCard.addView(space(10));
+        TextView keyLabel = smallNote("Ключ доступа (любой текст — такой же, как в окне сервера «Ключ доступа для Android…»):");
+        accessCard.addView(keyLabel, lp());
+        accessCard.addView(space(6));
+        keyEdit = keyField();
+        keyEdit.setText(prefs.effectiveKeyText());
+        accessCard.addView(keyEdit, lp());
+        accessCard.addView(space(8));
+        Button saveKey = secondaryButton("Сохранить ключ");
+        saveKey.setOnClickListener(v -> {
+            try {
+                prefs.setKeyText(keyEdit.getText().toString());
+                keyEdit.setText(prefs.effectiveKeyText());
+                refreshKeyStatus();
+                toastInActivity("Ключ сохранён");
+            } catch (Exception e) {
+                toastInActivity("Ошибка: " + e.getMessage());
+            }
+        });
+        accessCard.addView(saveKey, lp());
+        accessCard.addView(space(8));
         Button loadBundle = secondaryButton("Загрузить файл доступа");
         loadBundle.setOnClickListener(v -> pickFile(REQ_BUNDLE, new String[]{"text/plain", "*/*"}));
         accessCard.addView(loadBundle, lp());
@@ -169,7 +190,7 @@ public class SettingsActivity extends Activity {
             toastInActivity("Используются встроенные ключ и сертификаты");
         });
         accessCard.addView(resetAll, lp());
-        TextView accessHint = smallNote("Один файл client-bundle.txt содержит ключ шифрования, CA и сертификат клиента.");
+        TextView accessHint = smallNote("Один файл client-bundle.txt содержит ключ доступа, CA и сертификат клиента. Если вы сменили ключ здесь — укажите его же в окне сервера «Ключ доступа для Android…».");
         accessHint.setPadding(0, dp(10), 0, 0);
         accessCard.addView(accessHint, lp());
         root.addView(accessCard, lp());
@@ -242,11 +263,37 @@ public class SettingsActivity extends Activity {
     private void refreshKeyStatus() {
         Prefs p = new Prefs(this);
         if (p.hasCustomAccess()) {
-            keyStatus.setText("Используется файл доступа: ключ шифрования и сертификаты из хранилища приложения.");
+            keyStatus.setText("Используются сохранённые в приложении ключ доступа и сертификаты.");
         } else {
-            keyStatus.setText("Используются встроенные ключ шифрования и сертификаты приложения.");
+            keyStatus.setText("Используются встроенные ключ доступа и сертификаты приложения.");
         }
         keyStatus.setTextColor(TEXT2);
+        if (keyEdit != null) {
+            keyEdit.setText(p.effectiveKeyText());
+        }
+    }
+
+    /** Многострочное поле для текстового ключа доступа (3–5 строк). */
+    private EditText keyField() {
+        EditText e = new EditText(this);
+        e.setHint("Вставьте или введите ключ доступа");
+        e.setHintTextColor(Color.parseColor("#A5ADB8"));
+        e.setTextColor(TEXT);
+        e.setTextSize(15);
+        e.setTypeface(android.graphics.Typeface.MONOSPACE);
+        e.setInputType(android.text.InputType.TYPE_CLASS_TEXT
+                | android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                | android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        e.setSingleLine(false);
+        e.setMinLines(3);
+        e.setMaxLines(5);
+        e.setGravity(android.view.Gravity.TOP | android.view.Gravity.START);
+        e.setPadding(dp(12), dp(10), dp(12), dp(10));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(FIELD);
+        bg.setCornerRadius(dp(8));
+        e.setBackground(bg);
+        return e;
     }
 
     private void refreshCertStatus() {

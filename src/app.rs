@@ -104,6 +104,11 @@ pub struct App {
     applied_scale: f32,
     /// Последняя запрошенная логическая высота окна (под содержимое карточки).
     requested_h: f32,
+    /// Окно «Ключ доступа» (отдельное подменю): открыто ли, текст поля и сообщение под ним.
+    key_window_open: bool,
+    key_edit: String,
+    key_msg: String,
+    key_msg_ok: bool,
 }
 
 /// Команды из трея, которые обрабатываются в потоке GUI.
@@ -186,6 +191,10 @@ impl App {
             tray_tip: "VK Music Local — сервер остановлен".to_string(),
             applied_scale: 1.0,
             requested_h: 0.0,
+            key_window_open: false,
+            key_edit: String::new(),
+            key_msg: String::new(),
+            key_msg_ok: false,
         };
 
         if app.config.music_dir.trim().is_empty() {
@@ -569,6 +578,22 @@ impl App {
             }
         });
 
+        // Ключ доступа для Android-клиента: отдельное окно (подменю) с полем-ключом,
+        // кнопками «Сгенерировать ключ», «Копировать», «Сбросить» и «Сохранить и применить».
+        ui.add_space(10.0);
+        let mut open_key = false;
+        ui.horizontal(|ui| {
+            if vk_button(ui, "Ключ доступа для Android…", full_w, 36.0, SECONDARY_BG, SECONDARY_HOVER, SECONDARY_PRESSED, LINK, true, f_sb(14.0)).clicked() {
+                open_key = true;
+            }
+        });
+        if open_key {
+            self.key_edit = config::effective_access_key(&self.config);
+            self.key_msg.clear();
+            self.key_msg_ok = false;
+            self.key_window_open = true;
+        }
+
         // Адрес и копирование (только когда сервер работает)
         let mut copy_clicked = false;
         if let Some(url) = self.server_url() {
@@ -661,6 +686,125 @@ impl App {
             self.config.autostart = autostart;
             self.save_config();
         }
+    }
+
+    /// Окно «Ключ доступа» (отдельное подменю): текстовый ключ, генерация, копирование, сброс, сохранение.
+    fn key_window(&mut self, ctx: &egui::Context) {
+        let mut open = self.key_window_open;
+        let mut want_close = false;
+        let mut do_gen = false;
+        let mut copy = false;
+        let mut reset = false;
+        let mut save = false;
+        egui::Window::new("Ключ доступа")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .default_width(560.0)
+            .min_width(560.0)
+            .max_width(560.0)
+            .show(ctx, |ui| {
+                ui.label(
+                    RichText::new(
+                        "Ключ шифрования соединения между сервером и Android-клиентом. Один и тот же ключ должен быть указан здесь и в клиенте: Настройки → «Ключ доступа» (или загрузите в клиент файл доступа, который выгружает сервер).",
+                    )
+                    .font(f_prop(12.5))
+                    .color(TEXT_SECONDARY),
+                );
+                ui.add_space(8.0);
+                ui.label(
+                    RichText::new("Ключ — любой текст: придумайте свой или нажмите «Сгенерировать ключ» (60 символов). Можно вставить из буфера.")
+                        .font(f_prop(12.5))
+                        .color(TEXT_SECONDARY),
+                );
+                ui.add_space(8.0);
+                ui.visuals_mut().extreme_bg_color = FIELD_BG;
+                ui.add(
+                    egui::TextEdit::multiline(&mut self.key_edit)
+                        .desired_rows(4)
+                        .desired_width(f32::INFINITY)
+                        .font(egui::FontId::monospace(14.0))
+                        .text_color(TEXT_PRIMARY),
+                );
+                ui.add_space(4.0);
+                let len = self.key_edit.trim().chars().count();
+                let is_default = self.key_edit.trim() == config::DEFAULT_INNER_KEY_HEX;
+                let source = if is_default { "встроенный ключ (по умолчанию)" } else { "свой ключ" };
+                ui.label(RichText::new(format!("Символов: {len}  ·  сейчас: {source}")).font(f_prop(12.0)).color(TEXT_SECONDARY));
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if vk_button(ui, "Сгенерировать ключ", 190.0, 34.0, SECONDARY_BG, SECONDARY_HOVER, SECONDARY_PRESSED, LINK, true, f_sb(13.0)).clicked() {
+                        do_gen = true;
+                    }
+                    let can_copy = !self.key_edit.trim().is_empty();
+                    if vk_button(ui, "Копировать", 120.0, 34.0, SECONDARY_BG, SECONDARY_HOVER, SECONDARY_PRESSED, LINK, can_copy, f_sb(13.0)).clicked() {
+                        copy = true;
+                    }
+                    if vk_button(ui, "Сбросить", 110.0, 34.0, SECONDARY_BG, SECONDARY_HOVER, SECONDARY_PRESSED, LINK, true, f_sb(13.0)).clicked() {
+                        reset = true;
+                    }
+                });
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if vk_button(ui, "Сохранить и применить", 230.0, 38.0, ACCENT, ACCENT_HOVER, ACCENT_PRESSED, Color32::WHITE, true, f_sb(14.0)).clicked() {
+                        save = true;
+                    }
+                    if vk_button(ui, "Закрыть", 110.0, 38.0, SECONDARY_BG, SECONDARY_HOVER, SECONDARY_PRESSED, LINK, true, f_sb(14.0)).clicked() {
+                        want_close = true;
+                    }
+                });
+                if !self.key_msg.is_empty() {
+                    ui.add_space(8.0);
+                    let color = if self.key_msg_ok { SUCCESS_TEXT } else { DANGER };
+                    ui.add(egui::Label::new(RichText::new(&self.key_msg).font(f_prop(12.5)).color(color)).wrap());
+                }
+            });
+        if do_gen {
+            self.key_edit = crate::inner::generate_key_text();
+            self.key_msg = "Ключ сгенерирован. Нажмите «Сохранить и применить», затем скопируйте ключ в Android-клиент.".into();
+            self.key_msg_ok = true;
+        }
+        if copy {
+            ctx.copy_text(self.key_edit.trim().to_string());
+            self.key_msg = "Ключ скопирован в буфер обмена.".into();
+            self.key_msg_ok = true;
+        }
+        if reset {
+            self.key_edit = config::DEFAULT_INNER_KEY_HEX.to_string();
+            self.key_msg = "В поле — встроенный ключ по умолчанию. Нажмите «Сохранить и применить».".into();
+            self.key_msg_ok = true;
+        }
+        if save {
+            let key = self.key_edit.trim().to_string();
+            if key.is_empty() {
+                self.key_msg = "Ключ не может быть пустым.".into();
+                self.key_msg_ok = false;
+            } else {
+                match crate::inner::parse_psk(&key) {
+                    Ok(psk) => {
+                        self.config.access_key = if key == config::DEFAULT_INNER_KEY_HEX { String::new() } else { key.clone() };
+                        self.save_config();
+                        self.shared.set_psk(psk);
+                        self.key_edit = key;
+                        self.key_msg = if self.server.is_some() {
+                            "Ключ сохранён в config.toml и применён сразу — в Android-клиенте укажите такой же ключ.".into()
+                        } else {
+                            "Ключ сохранён в config.toml — он будет использоваться при запуске сервера.".into()
+                        };
+                        self.key_msg_ok = true;
+                    }
+                    Err(e) => {
+                        self.key_msg = format!("Ошибка ключа: {e}");
+                        self.key_msg_ok = false;
+                    }
+                }
+            }
+        }
+        if want_close {
+            open = false;
+        }
+        self.key_window_open = open;
     }
 
     fn header_ui(&self, ui: &mut Ui, running: bool) {
@@ -830,6 +974,9 @@ impl eframe::App for App {
         }
 
         self.draw(ctx, zoom_changed);
+        if self.key_window_open {
+            self.key_window(ctx);
+        }
         ctx.request_repaint_after(Duration::from_millis(150));
     }
 }

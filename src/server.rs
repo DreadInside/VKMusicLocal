@@ -93,7 +93,6 @@ pub fn start_server(
     }
 
     let tls_config = crate::tls::build_server_config().map_err(|e| format!("TLS: {e}"))?;
-    let psk = crate::config::load_or_init_inner_key();
 
     // Позволяет вызывать tokio API (TcpListener::from_std, spawn) с потока GUI.
     let _rt_guard = rt.enter();
@@ -105,7 +104,7 @@ pub fn start_server(
     let public_std = bind_tcp(ip, https_port)?;
     let public_listener = tokio::net::TcpListener::from_std(public_std).map_err(|e| format!("Ошибка сокета: {e}"))?;
 
-    let app = router(shared);
+    let app = router(shared.clone());
     let (tx, rx) = oneshot::channel::<()>();
     let local_task = rt.spawn(async move {
         let _ = axum::serve(local_listener, app)
@@ -121,8 +120,11 @@ pub fn start_server(
             match public_listener.accept().await {
                 Ok((tcp, peer)) => {
                     let acceptor = acceptor.clone();
+                    // Ключ доступа берётся из общего состояния на каждое подключение:
+                    // смена ключа в окне сервера действует сразу, без перезапуска.
+                    let shared = shared.clone();
                     tokio::spawn(async move {
-                        if let Err(e) = handle_public_conn(acceptor, tcp, psk, port).await {
+                        if let Err(e) = handle_public_conn(acceptor, tcp, shared, port).await {
                             eprintln!("[vkm] публичное соединение {peer}: {e}");
                         }
                     });
@@ -146,9 +148,10 @@ pub fn start_server(
 async fn handle_public_conn(
     acceptor: tokio_rustls::TlsAcceptor,
     tcp: tokio::net::TcpStream,
-    psk: crate::inner::Psk,
+    shared: Arc<Shared>,
     local_port: u16,
 ) -> Result<(), String> {
+    let psk = shared.psk();
     let _ = tcp.set_nodelay(true);
     let mut tls = tokio::time::timeout(Duration::from_secs(15), acceptor.accept(tcp))
         .await
