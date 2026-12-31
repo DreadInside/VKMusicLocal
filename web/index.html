@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>Моя музыка</title>
+<link rel="icon" type="image/svg+xml" href="/assets/favicon.svg">
+<link rel="stylesheet" href="/assets/style.css">
+</head>
+<body>
+<!-- Кнопка настроек Android-клиента: тот же размер и цвет, что у кнопки play; справа, на месте кнопки «Поделиться» -->
+<button class="tp-btn tp-settings" id="pSettings" title="Настройки" aria-label="Настройки"></button>
+<div class="tp" id="tp" role="region" aria-label="Плеер">
+  <div class="tp-left">
+    <button class="tp-btn" id="pPrev" title="Предыдущий трек"></button>
+    <button class="tp-btn tp-play" id="pPlay" title="Воспроизвести (Пробел)"></button>
+    <button class="tp-btn" id="pNext" title="Следующий трек"></button>
+    <button class="tp-btn tp-opt" id="pShuffle" title="Перемешивание"></button>
+    <button class="tp-btn tp-opt" id="pRepeat" title="Повтор"></button>
+  </div>
+  <div class="tp-now">
+    <div class="tp-cover" id="pCover" data-seed="vkmusic" title="Пауза / Воспроизвести"></div>
+    <div class="tp-meta">
+      <div class="tp-title" id="pTitle">Выберите трек</div>
+      <div class="tp-artist" id="pArtist">Музыка из вашей папки</div>
+      <div class="tp-progress" id="pSeek" role="slider" aria-label="Позиция" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0" tabindex="0">
+        <div class="tp-progress-track"><div class="tp-progress-fill"></div></div>
+      </div>
+      <div class="tp-acts">
+        <button class="tp-ibtn" id="tpLike" title="Нравится (заглушка)"></button>
+        <button class="tp-ibtn" id="tpDislike" title="Не нравится (заглушка)"></button>
+        <button class="tp-ibtn" id="tpWaves" title="Волны (заглушка)"></button>
+        <button class="tp-ibtn" id="tpLyrics" title="Текст песни (заглушка)"></button>
+        <span class="tp-cur" id="pCur">0:00</span>
+      </div>
+    </div>
+  </div>
+  <div class="tp-right">
+    <button class="tp-vbtn" id="pMute" title="Звук"></button>
+    <div class="tp-volume" id="pVolume" role="slider" aria-label="Громкость" aria-valuemin="0" aria-valuemax="100" aria-valuenow="100" tabindex="0">
+      <div class="tp-volume-fill"></div>
+      <div class="tp-volume-knob"></div>
+    </div>
+    <button class="tp-btn" id="tpCast" title="Трансляция на устройство (заглушка)"></button>
+    <button class="tp-btn" id="tpShare" title="Поделиться (заглушка)"></button>
+  </div>
+</div>
+
+<!-- Панель метаданных трека: в браузере — раскрывается под плеером (редактируемая),
+     в Android-клиенте — выезжающая шторка под плеером (только чтение, длинный текст переносится). -->
+<div class="tp-details" id="pDetails" hidden>
+  <div class="tp-d-fields">
+    <div class="tp-d-field">
+      <label class="tp-d-label" for="dTitle">Название</label>
+      <input class="text-field tp-d-input" id="dTitle" type="text" maxlength="200" autocomplete="off">
+      <div class="tp-d-text" id="dTitleText"></div>
+    </div>
+    <div class="tp-d-field">
+      <label class="tp-d-label" for="dArtist">Исполнитель</label>
+      <input class="text-field tp-d-input" id="dArtist" type="text" maxlength="200" autocomplete="off">
+      <div class="tp-d-text" id="dArtistText"></div>
+    </div>
+    <div class="tp-d-field">
+      <label class="tp-d-label" for="dAlbum">Альбом</label>
+      <input class="text-field tp-d-input" id="dAlbum" type="text" maxlength="200" autocomplete="off">
+      <div class="tp-d-text" id="dAlbumText"></div>
+    </div>
+  </div>
+  <div class="tp-d-foot">
+    <span class="tp-d-info" id="dInfo"></span>
+    <span class="tp-d-error" id="dError"></span>
+    <span class="tp-d-spacer"></span>
+    <button class="btn-secondary tp-d-btn" id="dReveal">Показать в проводнике</button>
+    <button class="btn-primary tp-d-btn" id="dSave">Сохранить</button>
+  </div>
+</div>
+
+<div class="layout">
+  <main class="content" id="content"></main>
+</div>
+
+<!-- Полноэкранная панель Android-клиента (свайп от правого края): поиск по названию и переход по номеру -->
+<div id="clientPanel" class="client-panel" hidden></div>
+
+<div id="ctxRoot"></div>
+<div class="toast-root" id="toastRoot"></div>
+<div id="overlayRoot"></div>
+
+<script src="/assets/icons.js"></script>
+<script src="/assets/app.js"></script>
+</body>
+</html>

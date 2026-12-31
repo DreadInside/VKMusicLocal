@@ -1,0 +1,12 @@
+* text=auto
+
+# bash-скрипты должны оставаться с LF в любой ОС (иначе Git Bash ругается на \r)
+*.sh text eol=lf
+
+# бинарники
+*.ttf binary
+*.woff2 binary
+*.ico binary
+*.png binary
+*.jpg binary
+*.jar binary

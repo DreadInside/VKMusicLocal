@@ -1,0 +1,42 @@
+﻿[package]
+name = "vk-music-local"
+version = "0.4.0"
+edition = "2024"
+description = "VK Music Local — локальный музыкальный сервер с веб-интерфейсом в стиле VK и десктоп-лаунчером"
+
+[[bin]]
+name = "VKMusicLocal"
+path = "src/main.rs"
+
+[dependencies]
+aead = "0.6"
+axum = "0.8.9"
+base64 = "0.23.1"
+eax = "0.6.1"
+eframe = { version = "0.31.1", default-features = false, features = ["glow", "default_fonts"] }
+egui = "0.31.1"
+if-addrs = "0.16.0"
+kuznyechik = "0.9.0"
+lofty = "0.26.0"
+raw-window-handle = "0.6"
+rfd = "0.18.0"
+ring = "0.17"
+rust-embed = "8.14.0"
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-pemfile = "2"
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+socket2 = "0.6.7"
+tokio = { version = "1.55.1", features = ["rt-multi-thread", "net", "fs", "sync", "io-util", "time", "macros"] }
+tokio-util = { version = "0.7.20", features = ["io"] }
+toml = "1.2.3"
+tray-icon = "0.29.0"
+walkdir = "3.1.1"
+webbrowser = "1.2.9"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true

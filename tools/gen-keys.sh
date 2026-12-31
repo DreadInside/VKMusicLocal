@@ -1,0 +1,127 @@
+#!/usr/bin/env bash
+# Генерация НОВЫХ ключей аутентификации VKMusicLocal (CA, сервер, клиент, ключ Кузнечика).
+#
+# Что создаётся:
+#   src/embedded/ca.crt          — корневой сертификат (CA), им подписаны серверный и клиентский
+#   src/embedded/server.crt/key  — сертификат сервера (вшивается в exe)
+#   src/embedded/client.crt/key  — клиентский сертификат для mTLS (вшивается в exe и в APK)
+#   client/app/src/main/assets/certs/{ca.crt,client.crt,client.key} — то же для Android-клиента
+#   src/embedded/inner.key       — 256-битный PSK внутреннего слоя «Кузнечик-EAX» (64 hex-символа)
+#
+# Скрипт сам подставляет hex-ключ в src/config.rs (DEFAULT_INNER_KEY_HEX) и в
+# client/.../Prefs.java (DEFAULT_PSK_HEX).
+#
+# Требования: bash и openssl (подойдёт Git for Windows: "C:\Program Files\Git\bin\bash.exe").
+# Запуск из корня проекта:  bash tools/gen-keys.sh
+# CA-ключ (ca.key) НЕ сохраняется в репозитории — он нужен только для подписи и удаляется.
+#
+# В серверном сертификате SAN — только localhost / vkml-server / 127.0.0.1:
+# никаких LAN-IP в публичном репозитории. Клиент SAN не проверяет (любой IP сервера).
+
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+EMB="$ROOT/src/embedded"
+AND="$ROOT/client/app/src/main/assets/certs"
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+
+ORG="${VKML_ORG:-VKMusicLocal}"
+CA_CN="${VKML_CA_CN:-$ORG Local CA}"
+SERVER_CN="${VKML_SERVER_CN:-vkml-server}"
+CLIENT_CN="${VKML_CLIENT_CN:-vkml-client}"
+DAYS="${VKML_DAYS:-7300}"
+
+mkdir -p "$EMB" "$AND"
+
+cat > "$TMP/ca.cnf" <<EOF
+[req]
+distinguished_name = dn
+x509_extensions = v3_ca
+prompt = no
+[dn]
+CN = $CA_CN
+O = $ORG
+[v3_ca]
+basicConstraints = critical, CA:TRUE
+keyUsage = critical, keyCertSign, cRLSign
+subjectKeyIdentifier = hash
+EOF
+
+cat > "$TMP/server.cnf" <<EOF
+[req]
+distinguished_name = dn
+prompt = no
+[dn]
+CN = $SERVER_CN
+[v3_leaf]
+basicConstraints = critical, CA:FALSE
+keyUsage = critical, digitalSignature, keyEncipherment
+extendedKeyUsage = serverAuth
+subjectAltName = DNS:localhost, DNS:$SERVER_CN, IP:127.0.0.1
+authorityKeyIdentifier = keyid, issuer
+subjectKeyIdentifier = hash
+EOF
+
+cat > "$TMP/client.cnf" <<EOF
+[req]
+distinguished_name = dn
+prompt = no
+[dn]
+CN = $CLIENT_CN
+[v3_leaf]
+basicConstraints = critical, CA:FALSE
+keyUsage = critical, digitalSignature
+extendedKeyUsage = clientAuth
+authorityKeyIdentifier = keyid, issuer
+subjectKeyIdentifier = hash
+EOF
+
+echo "1/4 CA..."
+openssl ecparam -name secp384r1 -genkey -noout -out "$TMP/ca.key" 2>/dev/null
+openssl req -new -x509 -key "$TMP/ca.key" -out "$TMP/ca.crt" -days "$DAYS" -sha384 -config "$TMP/ca.cnf" 2>/dev/null
+
+echo "2/4 Сертификат сервера..."
+openssl ecparam -name secp384r1 -genkey -noout -out "$TMP/server.key" 2>/dev/null
+openssl req -new -key "$TMP/server.key" -out "$TMP/server.csr" -config "$TMP/server.cnf" 2>/dev/null
+openssl x509 -req -in "$TMP/server.csr" -CA "$TMP/ca.crt" -CAkey "$TMP/ca.key" -CAcreateserial \
+  -out "$TMP/server.crt" -days "$DAYS" -sha384 -extfile "$TMP/server.cnf" -extensions v3_leaf 2>/dev/null
+
+echo "3/4 Сертификат клиента (mTLS)..."
+openssl ecparam -name secp384r1 -genkey -noout -out "$TMP/client.key" 2>/dev/null
+openssl req -new -key "$TMP/client.key" -out "$TMP/client.csr" -config "$TMP/client.cnf" 2>/dev/null
+openssl x509 -req -in "$TMP/client.csr" -CA "$TMP/ca.crt" -CAkey "$TMP/ca.key" -CAcreateserial \
+  -out "$TMP/client.crt" -days "$DAYS" -sha384 -extfile "$TMP/client.cnf" -extensions v3_leaf 2>/dev/null
+
+echo "4/4 Ключ внутреннего слоя (Кузнечик-EAX, 256 бит)..."
+if command -v openssl >/dev/null 2>&1; then
+  INNER_KEY="$(openssl rand -hex 32)"
+else
+  INNER_KEY="$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+fi
+
+cp "$TMP/ca.crt"     "$EMB/ca.crt"
+cp "$TMP/server.crt" "$EMB/server.crt"
+cp "$TMP/server.key" "$EMB/server.key"
+cp "$TMP/client.crt" "$EMB/client.crt"
+cp "$TMP/client.key" "$EMB/client.key"
+printf '%s\n' "$INNER_KEY" > "$EMB/inner.key"
+
+cp "$TMP/ca.crt"     "$AND/ca.crt"
+cp "$TMP/client.crt" "$AND/client.crt"
+cp "$TMP/client.key" "$AND/client.key"
+
+if [ -f "$ROOT/src/config.rs" ]; then
+  sed -i -E "s/pub const DEFAULT_INNER_KEY_HEX: &str = \"[0-9a-fA-F]{64}\";/pub const DEFAULT_INNER_KEY_HEX: \&str = \"$INNER_KEY\";/" "$ROOT/src/config.rs"
+fi
+PREF_JAVA="$ROOT/client/app/src/main/java/com/vk/localmusic/Prefs.java"
+if [ -f "$PREF_JAVA" ]; then
+  sed -i -E "s/(DEFAULT_PSK_HEX = \")[0-9a-fA-F]{64}(\")/\1$INNER_KEY\2/" "$PREF_JAVA"
+fi
+
+echo
+echo "Готово. Новый ключ внутреннего слоя (DEFAULT_INNER_KEY_HEX):"
+echo "  $INNER_KEY"
+echo "Проверьте отпечаток нового CA:"
+openssl x509 -in "$EMB/ca.crt" -noout -fingerprint -sha256
+echo "Не забудьте: старые APK/клиенты с прежними сертификатами к новому серверу не подключатся."

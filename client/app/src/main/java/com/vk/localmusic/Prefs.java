@@ -1,0 +1,197 @@
+package com.vk.localmusic;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.net.Uri;
+
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/** Настройки клиента и приватные файлы (ключ Кузнечика, сертификаты mTLS). */
+public final class Prefs {
+    /** Встроенный ключ внутреннего слоя (hex, 32 байта). Меняется через настройки. */
+    public static final String DEFAULT_PSK_HEX = "7099daf2277967d75136532b594b29ed5e95238d0cb9cf2a39fd210587e6b1bf";
+
+    public static final String CA_FILE = "ca.crt";
+    public static final String CLIENT_CERT_FILE = "client.crt";
+    public static final String CLIENT_KEY_FILE = "client.key";
+    public static final String INNER_KEY_FILE = "inner.key";
+
+    private final Context ctx;
+    private final SharedPreferences sp;
+
+    public Prefs(Context ctx) {
+        this.ctx = ctx.getApplicationContext();
+        this.sp = this.ctx.getSharedPreferences("vkml", Context.MODE_PRIVATE);
+    }
+
+    public String host() { return sp.getString("host", "").trim(); }
+    public int port() { return sp.getInt("port", 8443); }
+    /** Локальный HTTP-порт сервера для браузера (config.toml → port), по умолчанию 8080. */
+    public int localPort() { return sp.getInt("local_port", 8080); }
+    /** Адрес страницы в браузере на ПК: буквенный vk.localhost и локальный порт сервера. */
+    public String browserUrl() { return "http://vk.localhost:" + localPort() + "/"; }
+
+    public void saveServer(String host, int port) {
+        sp.edit().putString("host", host == null ? "" : host.trim()).putInt("port", port).apply();
+    }
+
+    public void saveLocalPort(int localPort) {
+        sp.edit().putInt("local_port", localPort).apply();
+    }
+
+    public File privateFile(String name) { return new File(ctx.getFilesDir(), name); }
+
+    /** Ключ Кузнечика: загруженный из файла или встроенный. */
+    public byte[] psk() {
+        File f = privateFile(INNER_KEY_FILE);
+        if (f.isFile()) {
+            try {
+                byte[] k = Crypto.parseKey(readText(f));
+                if (k != null) return k;
+            } catch (Exception ignored) { }
+        }
+        try {
+            return Crypto.hexToBytes(DEFAULT_PSK_HEX);
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    public boolean hasCustomKey() { return privateFile(INNER_KEY_FILE).isFile(); }
+
+    public boolean hasCustomAccess() { return hasCustomKey() || hasCustomCerts(); }
+
+    /** Импорт ключа из текста; бросает исключение, если формат неверный. */
+    public void importKey(byte[] text) throws Exception {
+        byte[] k = Crypto.parseKey(new String(text, StandardCharsets.UTF_8));
+        if (k == null) throw new IllegalArgumentException("В файле нет ключа: нужно 64 hex-символа или base64 на 32 байта");
+        write(privateFile(INNER_KEY_FILE), Crypto.toHex(k).getBytes(StandardCharsets.UTF_8));
+    }
+
+    public void resetKey() { privateFile(INNER_KEY_FILE).delete(); }
+
+    public void resetCerts() {
+        privateFile(CA_FILE).delete();
+        privateFile(CLIENT_CERT_FILE).delete();
+        privateFile(CLIENT_KEY_FILE).delete();
+    }
+
+    public void resetAllAccess() {
+        resetKey();
+        resetCerts();
+    }
+
+    /**
+     * Импорт единого файла доступа (client-bundle.txt): ключ Кузнечика, CA, клиентский сертификат
+     * и приватный ключ клиента. Форматы PEM и hex-ключ распознаются по содержимому.
+     */
+    public void importBundle(byte[] data) throws Exception {
+        String text = new String(data, StandardCharsets.UTF_8);
+        if (text.startsWith("\uFEFF")) text = text.substring(1);
+        List<String> certs = new ArrayList<>();
+        String clientKey = null;
+        String innerKey = null;
+        Matcher pem = Pattern.compile("-----BEGIN [A-Z0-9 ]+-----\\s*[\\s\\S]*?-----END [A-Z0-9 ]+-----").matcher(text);
+        while (pem.find()) {
+            String block = pem.group().trim() + "\n";
+            if (block.contains("BEGIN CERTIFICATE")) certs.add(block);
+            else if (block.contains("PRIVATE KEY")) {
+                if (clientKey == null) clientKey = block;
+            }
+        }
+        for (String line : text.split("\\r?\\n")) {
+            String t = line.trim();
+            if (t.isEmpty() || t.startsWith("#") || t.startsWith("-")) continue;
+            if (t.matches("(?i)[0-9a-f]{64}")) { innerKey = t.toLowerCase(Locale.ROOT); break; }
+        }
+        if (innerKey == null || certs.size() < 2 || clientKey == null) {
+            StringBuilder miss = new StringBuilder();
+            if (innerKey == null) miss.append("ключ Кузнечика; ");
+            if (certs.size() < 2) miss.append("CA и сертификат клиента; ");
+            if (clientKey == null) miss.append("ключ клиента; ");
+            throw new IllegalArgumentException("В файле не хватает: " + miss + "нужен единый файл доступа клиента");
+        }
+        write(privateFile(INNER_KEY_FILE), innerKey.getBytes(StandardCharsets.UTF_8));
+        writePrivateText(CA_FILE, certs.get(0));
+        writePrivateText(CLIENT_CERT_FILE, certs.get(1));
+        writePrivateText(CLIENT_KEY_FILE, clientKey);
+    }
+
+    private void writePrivateText(String name, String content) throws Exception {
+        File tmp = new File(ctx.getFilesDir(), name + ".tmp");
+        write(tmp, content.getBytes(StandardCharsets.UTF_8));
+        File dst = privateFile(name);
+        if (dst.exists()) dst.delete();
+        if (!tmp.renameTo(dst)) throw new IllegalStateException("Не удалось сохранить " + name);
+    }
+
+    /** Сертификат/ключ/CA: из приватной папки, иначе из встроенных assets. */
+    public File certFile(String name) throws Exception {
+        File f = privateFile(name);
+        if (f.isFile() && f.length() > 0) return f;
+        // Извлекаем встроенный файл во временный приватный файл.
+        File def = new File(ctx.getCacheDir(), "def_" + name);
+        if (!def.isFile() || def.length() == 0) {
+            ensureDefaults(ctx);
+        }
+        return def;
+    }
+
+    /** Однократно (при старте приложения, до запуска прокси) извлекает встроенные сертификаты из assets. */
+    public static synchronized void ensureDefaults(Context ctx) {
+        Context app = ctx.getApplicationContext();
+        for (String name : new String[]{CA_FILE, CLIENT_CERT_FILE, CLIENT_KEY_FILE}) {
+            File def = new File(app.getCacheDir(), "def_" + name);
+            try (InputStream in = app.getAssets().open("certs/" + name);
+                 java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream()) {
+                copy(in, bos);
+                byte[] data = bos.toByteArray();
+                try (OutputStream out = new FileOutputStream(def)) { out.write(data); }
+            } catch (Exception ignored) { }
+        }
+    }
+
+    public boolean hasCustomCerts() {
+        return privateFile(CA_FILE).isFile() && privateFile(CLIENT_CERT_FILE).isFile() && privateFile(CLIENT_KEY_FILE).isFile();
+    }
+
+    /** Копирует выбранный пользователем файл в приватное хранилище под именем name. */
+    public void importFile(Uri uri, String name) throws Exception {
+        try (InputStream in = ctx.getContentResolver().openInputStream(uri)) {
+            if (in == null) throw new IllegalArgumentException("Не удалось открыть файл");
+            File tmp = new File(ctx.getFilesDir(), name + ".tmp");
+            try (OutputStream out = new FileOutputStream(tmp)) { copy(in, out); }
+            File dst = privateFile(name);
+            if (dst.exists()) dst.delete();
+            if (!tmp.renameTo(dst)) throw new IllegalStateException("Не удалось сохранить файл");
+        }
+    }
+
+    public static String readText(File f) throws Exception {
+        try (InputStream in = new java.io.FileInputStream(f)) {
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            copy(in, bos);
+            return new String(bos.toByteArray(), StandardCharsets.UTF_8);
+        }
+    }
+
+    private static void write(File f, byte[] data) throws Exception {
+        try (OutputStream out = new FileOutputStream(f)) { out.write(data); }
+    }
+
+    private static void copy(InputStream in, OutputStream out) throws Exception {
+        byte[] buf = new byte[16384];
+        int n;
+        while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+    }
+}
