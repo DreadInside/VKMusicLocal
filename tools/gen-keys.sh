@@ -77,18 +77,21 @@ authorityKeyIdentifier = keyid, issuer
 subjectKeyIdentifier = hash
 EOF
 
+# Ключи генерируются через genpkey — сразу в PKCS#8 (-----BEGIN PRIVATE KEY-----).
+# Старый ecparam выдаёт SEC1 (-----BEGIN EC PRIVATE KEY-----), который не понимает
+# Android-клиент (Tunnel.loadKey: PKCS8EncodedKeySpec) — «Error parsing private key».
 echo "1/4 CA..."
-openssl ecparam -name secp384r1 -genkey -noout -out "$TMP/ca.key" 2>/dev/null
+openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-384 -out "$TMP/ca.key" 2>/dev/null
 openssl req -new -x509 -key "$TMP/ca.key" -out "$TMP/ca.crt" -days "$DAYS" -sha384 -config "$TMP/ca.cnf" 2>/dev/null
 
 echo "2/4 Сертификат сервера..."
-openssl ecparam -name secp384r1 -genkey -noout -out "$TMP/server.key" 2>/dev/null
+openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-384 -out "$TMP/server.key" 2>/dev/null
 openssl req -new -key "$TMP/server.key" -out "$TMP/server.csr" -config "$TMP/server.cnf" 2>/dev/null
 openssl x509 -req -in "$TMP/server.csr" -CA "$TMP/ca.crt" -CAkey "$TMP/ca.key" -CAcreateserial \
   -out "$TMP/server.crt" -days "$DAYS" -sha384 -extfile "$TMP/server.cnf" -extensions v3_leaf 2>/dev/null
 
 echo "3/4 Сертификат клиента (mTLS)..."
-openssl ecparam -name secp384r1 -genkey -noout -out "$TMP/client.key" 2>/dev/null
+openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-384 -out "$TMP/client.key" 2>/dev/null
 openssl req -new -key "$TMP/client.key" -out "$TMP/client.csr" -config "$TMP/client.cnf" 2>/dev/null
 openssl x509 -req -in "$TMP/client.csr" -CA "$TMP/ca.crt" -CAkey "$TMP/ca.key" -CAcreateserial \
   -out "$TMP/client.crt" -days "$DAYS" -sha384 -extfile "$TMP/client.cnf" -extensions v3_leaf 2>/dev/null
@@ -110,6 +113,14 @@ printf '%s\n' "$INNER_KEY" > "$EMB/inner.key"
 cp "$TMP/ca.crt"     "$AND/ca.crt"
 cp "$TMP/client.crt" "$AND/client.crt"
 cp "$TMP/client.key" "$AND/client.key"
+
+# Android-клиент умеет читать только PKCS#8 (-----BEGIN PRIVATE KEY-----).
+for k in "$EMB/server.key" "$EMB/client.key" "$AND/client.key"; do
+  if ! head -n 1 "$k" | grep -q -- "-----BEGIN PRIVATE KEY-----"; then
+    echo "ОШИБКА: $k не в формате PKCS#8 (нужен -----BEGIN PRIVATE KEY-----)" >&2
+    exit 1
+  fi
+done
 
 if [ -f "$ROOT/src/config.rs" ]; then
   sed -i -E "s/pub const DEFAULT_INNER_KEY_HEX: &str = \"[0-9a-fA-F]{64}\";/pub const DEFAULT_INNER_KEY_HEX: \&str = \"$INNER_KEY\";/" "$ROOT/src/config.rs"

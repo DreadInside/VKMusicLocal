@@ -147,11 +147,20 @@ public final class Prefs {
         return def;
     }
 
-    /** Однократно (при старте приложения, до запуска прокси) извлекает встроенные сертификаты из assets. */
+    /** При старте приложения (до запуска прокси) извлекает встроенные сертификаты из assets.
+     *  Если APK обновился (новый lastUpdateTime), файлы в кэше перезаписываются — иначе после
+     *  установки поверх старой версии оставались бы прежние встроенные ключи и сертификаты. */
     public static synchronized void ensureDefaults(Context ctx) {
         Context app = ctx.getApplicationContext();
+        long stamp = 0;
+        try {
+            stamp = app.getPackageManager().getPackageInfo(app.getPackageName(), 0).lastUpdateTime;
+        } catch (Exception ignored) { }
+        SharedPreferences sp = app.getSharedPreferences("vkml_defaults", Context.MODE_PRIVATE);
+        boolean fresh = sp.getLong("stamp", -1) == stamp;
         for (String name : new String[]{CA_FILE, CLIENT_CERT_FILE, CLIENT_KEY_FILE}) {
             File def = new File(app.getCacheDir(), "def_" + name);
+            if (fresh && def.isFile() && def.length() > 0) continue;
             try (InputStream in = app.getAssets().open("certs/" + name);
                  java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream()) {
                 copy(in, bos);
@@ -159,6 +168,7 @@ public final class Prefs {
                 try (OutputStream out = new FileOutputStream(def)) { out.write(data); }
             } catch (Exception ignored) { }
         }
+        sp.edit().putLong("stamp", stamp).apply();
     }
 
     public boolean hasCustomCerts() {
